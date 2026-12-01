@@ -50,6 +50,19 @@ const userSchema = new mongoose.Schema(
       type: Boolean,
       default: false,
     },
+    isEmailVerified: {
+      type: Boolean,
+      default: false,
+      index: true,
+    },
+    emailVerificationOtp: {
+      code: { type: String },
+      expiresAt: { type: Date },
+    },
+    passwordResetOtp: {
+      code: { type: String },
+      expiresAt: { type: Date },
+    },
     addresses: [addressSchema],
     // The profile photo, held as a data URL of the uploaded image. Stored on
     // the account rather than only on the device, so it survives a reinstall

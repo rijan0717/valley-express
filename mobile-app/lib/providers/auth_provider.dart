@@ -179,15 +179,20 @@ class AuthProvider with ChangeNotifier {
     }
   }
 
-  /// Requests a password-reset code by SMS. Returns the dev-mode OTP in
+  /// Requests a password-reset code by SMS or Email. Returns the dev-mode OTP in
   /// [AuthResult.message] context via [lastDevOtp] when the API supplies one.
   String? lastDevOtp;
 
-  Future<AuthResult> forgotPassword(String phone) async {
+  Future<AuthResult> forgotPassword(String identifier) async {
     _isLoading = true;
     notifyListeners();
     try {
-      final res = await _api.dio.post('/auth/forgot-password', data: {'phone': phone.trim()});
+      final clean = identifier.trim();
+      final res = await _api.dio.post('/auth/forgot-password', data: {
+        'identifier': clean,
+        'phone': clean,
+        'email': clean,
+      });
       lastDevOtp = res.data['devOtp']?.toString();
       return AuthResult(
         success: res.data['success'] == true,
@@ -203,14 +208,18 @@ class AuthProvider with ChangeNotifier {
 
   Future<AuthResult> resetPassword({
     required String phone,
+    String? identifier,
     required String otp,
     required String password,
   }) async {
     _isLoading = true;
     notifyListeners();
     try {
+      final target = (identifier ?? phone).trim();
       final res = await _api.dio.post('/auth/reset-password', data: {
-        'phone': phone.trim(),
+        'identifier': target,
+        'phone': target,
+        'email': target,
         'otp': otp.trim(),
         'password': password,
       });
@@ -221,6 +230,60 @@ class AuthProvider with ChangeNotifier {
       return AuthResult(success: false, message: res.data['message'] ?? 'Could not reset password');
     } catch (e) {
       return _failure(e, 'Could not reset your password. Please try again.');
+    } finally {
+      _isLoading = false;
+      notifyListeners();
+    }
+  }
+
+  /// Sends a 6-digit email verification code to the signed-in user's email
+  Future<AuthResult> sendEmailVerification() async {
+    _isLoading = true;
+    notifyListeners();
+    try {
+      final res = await _api.dio.post('/auth/send-email-verification');
+      lastDevOtp = res.data['devOtp']?.toString();
+      return AuthResult(
+        success: res.data['success'] == true,
+        message: res.data['message'] ?? 'Verification code sent',
+      );
+    } catch (e) {
+      return _failure(e, 'Could not send email verification code.');
+    } finally {
+      _isLoading = false;
+      notifyListeners();
+    }
+  }
+
+  /// Verifies user's email with the 6-digit OTP
+  Future<AuthResult> verifyEmail(String otp) async {
+    _isLoading = true;
+    notifyListeners();
+    try {
+      final res = await _api.dio.post('/auth/verify-email', data: {
+        'otp': otp.trim(),
+      });
+      if (res.data['success'] == true) {
+        if (_user != null) {
+          final updated = res.data['user'];
+          _user = _user!.copyWith(
+            isEmailVerified: updated is Map ? (updated['isEmailVerified'] ?? true) : true,
+          );
+          try {
+            await _storage.write(
+              key: AppConstants.userKey,
+              value: jsonEncode(_user!.toJson()),
+            );
+          } catch (_) {}
+        }
+        return AuthResult(
+          success: true,
+          message: res.data['message'] ?? 'Email verified successfully!',
+        );
+      }
+      return AuthResult(success: false, message: res.data['message'] ?? 'Invalid verification code');
+    } catch (e) {
+      return _failure(e, 'Could not verify email. Please try again.');
     } finally {
       _isLoading = false;
       notifyListeners();
@@ -239,15 +302,12 @@ class AuthProvider with ChangeNotifier {
       if (res.data['success'] == true) {
         final updated = res.data['user'];
         if (updated != null && _user != null) {
-          _user = UserModel(
-            id: _user!.id,
+          _user = _user!.copyWith(
             phone: updated['phone'] ?? _user!.phone,
             name: updated['name'] ?? _user!.name,
-            email: updated['email'] ?? _user!.email,
-            role: _user!.role,
+            email: updated['email'] ?? '',
             ageConfirmed: updated['ageConfirmed'] ?? _user!.ageConfirmed,
-            isOnline: _user!.isOnline,
-            vehicleNumber: _user!.vehicleNumber,
+            isEmailVerified: updated['isEmailVerified'] ?? _user!.isEmailVerified,
             avatarUrl: updated['avatarUrl'] ?? _user!.avatarUrl,
           );
           try {

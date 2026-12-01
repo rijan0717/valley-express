@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 import '../../core/theme.dart';
@@ -22,6 +23,7 @@ class _EditProfileScreenState extends State<EditProfileScreen> {
   String _banner = '';
   bool _bannerIsError = true;
   bool _submitting = false;
+  bool _sendingVerification = false;
 
   @override
   void initState() {
@@ -132,8 +134,15 @@ class _EditProfileScreenState extends State<EditProfileScreen> {
               keyboardType: TextInputType.emailAddress,
               textInputAction: TextInputAction.done,
               onSubmitted: (_) => _save(),
-              onChanged: (_) => _clear('email'),
+              onChanged: (_) {
+                _clear('email');
+                setState(() {});
+              },
             ).authEntrance(index: 1),
+            if (user?.email.isNotEmpty == true) ...[
+              const SizedBox(height: 10),
+              _buildEmailVerificationCard(user!.email, user.isEmailVerified, isDark),
+            ],
             const SizedBox(height: 18),
 
             // Read-only identity row
@@ -223,9 +232,351 @@ class _EditProfileScreenState extends State<EditProfileScreen> {
     );
   }
 
+  Widget _buildEmailVerificationCard(String savedEmail, bool isVerified, bool isDark) {
+    final hasUnsavedChange = _email.text.trim().toLowerCase() != savedEmail.toLowerCase();
+
+    if (hasUnsavedChange) {
+      return Container(
+        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+        decoration: BoxDecoration(
+          color: isDark ? AppTheme.darkBgDevice : AppTheme.inputBg,
+          borderRadius: BorderRadius.circular(12),
+        ),
+        child: Row(
+          children: [
+            Icon(
+              Icons.info_outline_rounded,
+              size: 16,
+              color: isDark ? AppTheme.darkTextSecondary : AppTheme.textMuted,
+            ),
+            const SizedBox(width: 8),
+            Expanded(
+              child: Text(
+                'Save your changes first to verify this email address.',
+                style: TextStyle(
+                  fontSize: 12,
+                  color: isDark ? AppTheme.darkTextSecondary : AppTheme.textMuted,
+                ),
+              ),
+            ),
+          ],
+        ),
+      );
+    }
+
+    if (isVerified) {
+      return Container(
+        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+        decoration: BoxDecoration(
+          color: AppTheme.success.withValues(alpha: 0.1),
+          borderRadius: BorderRadius.circular(12),
+          border: Border.all(color: AppTheme.success.withValues(alpha: 0.3)),
+        ),
+        child: const Row(
+          children: [
+            Icon(Icons.verified_rounded, size: 17, color: AppTheme.success),
+            SizedBox(width: 8),
+            Text(
+              'Email address verified',
+              style: TextStyle(
+                fontSize: 12.5,
+                fontWeight: FontWeight.w700,
+                color: AppTheme.success,
+              ),
+            ),
+          ],
+        ),
+      );
+    }
+
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+      decoration: BoxDecoration(
+        color: AppTheme.primaryOrange.withValues(alpha: 0.1),
+        borderRadius: BorderRadius.circular(12),
+        border: Border.all(color: AppTheme.primaryOrange.withValues(alpha: 0.35)),
+      ),
+      child: Row(
+        children: [
+          const Icon(Icons.mark_email_unread_outlined, size: 18, color: AppTheme.primaryOrange),
+          const SizedBox(width: 8),
+          Expanded(
+            child: Text(
+              'Email not verified yet',
+              style: TextStyle(
+                fontSize: 12.5,
+                fontWeight: FontWeight.w700,
+                color: isDark ? AppTheme.darkTextPrimary : AppTheme.textMain,
+              ),
+            ),
+          ),
+          TextButton(
+            onPressed: _sendingVerification ? null : _startEmailVerification,
+            style: TextButton.styleFrom(
+              foregroundColor: AppTheme.primaryOrange,
+              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+              minimumSize: Size.zero,
+              tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+            ),
+            child: _sendingVerification
+                ? const SizedBox(
+                    width: 14,
+                    height: 14,
+                    child: CircularProgressIndicator(strokeWidth: 2, color: AppTheme.primaryOrange),
+                  )
+                : const Text(
+                    'Verify now',
+                    style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w800),
+                  ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Future<void> _startEmailVerification() async {
+    FocusScope.of(context).unfocus();
+    setState(() => _sendingVerification = true);
+    final auth = context.read<AuthProvider>();
+    final res = await auth.sendEmailVerification();
+    if (!mounted) return;
+    setState(() => _sendingVerification = false);
+
+    if (!res.success) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(res.message),
+          backgroundColor: AppTheme.alertRed,
+          behavior: SnackBarBehavior.floating,
+        ),
+      );
+      return;
+    }
+
+    final verified = await showModalBottomSheet<bool>(
+      context: context,
+      isScrollControlled: true,
+      backgroundColor: Colors.transparent,
+      builder: (_) => _EmailVerificationSheet(
+        email: auth.user?.email ?? _email.text.trim(),
+        initialDevOtp: auth.lastDevOtp,
+      ),
+    );
+
+    if (verified == true && mounted) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('Email address verified!'),
+          backgroundColor: AppTheme.success,
+          behavior: SnackBarBehavior.floating,
+        ),
+      );
+    }
+  }
+
   void _clear(String field) {
     if (_errors.containsKey(field)) {
       setState(() => _errors.remove(field));
     }
+  }
+}
+
+class _EmailVerificationSheet extends StatefulWidget {
+  final String email;
+  final String? initialDevOtp;
+
+  const _EmailVerificationSheet({
+    required this.email,
+    this.initialDevOtp,
+  });
+
+  @override
+  State<_EmailVerificationSheet> createState() => _EmailVerificationSheetState();
+}
+
+class _EmailVerificationSheetState extends State<_EmailVerificationSheet> {
+  late final TextEditingController _otpController;
+  bool _submitting = false;
+  String? _error;
+  int _resendCountdown = 60;
+  Timer? _timer;
+
+  @override
+  void initState() {
+    super.initState();
+    _otpController = TextEditingController(text: widget.initialDevOtp ?? '');
+    _startTimer();
+  }
+
+  @override
+  void dispose() {
+    _otpController.dispose();
+    _timer?.cancel();
+    super.dispose();
+  }
+
+  void _startTimer() {
+    _timer?.cancel();
+    setState(() => _resendCountdown = 60);
+    _timer = Timer.periodic(const Duration(seconds: 1), (timer) {
+      if (!mounted) {
+        timer.cancel();
+        return;
+      }
+      if (_resendCountdown > 0) {
+        setState(() => _resendCountdown--);
+      } else {
+        timer.cancel();
+      }
+    });
+  }
+
+  Future<void> _resend() async {
+    setState(() {
+      _submitting = true;
+      _error = null;
+    });
+    final auth = context.read<AuthProvider>();
+    final res = await auth.sendEmailVerification();
+    if (!mounted) return;
+    setState(() => _submitting = false);
+    if (res.success) {
+      if (auth.lastDevOtp != null && _otpController.text.isEmpty) {
+        _otpController.text = auth.lastDevOtp!;
+      }
+      _startTimer();
+    } else {
+      setState(() => _error = res.message);
+    }
+  }
+
+  Future<void> _verify() async {
+    final otp = _otpController.text.trim();
+    if (otp.length < 6) {
+      setState(() => _error = 'Enter the 6-digit verification code.');
+      return;
+    }
+
+    setState(() {
+      _submitting = true;
+      _error = null;
+    });
+    final res = await context.read<AuthProvider>().verifyEmail(otp);
+    if (!mounted) return;
+    setState(() => _submitting = false);
+
+    if (res.success) {
+      Navigator.of(context).pop(true);
+    } else {
+      setState(() => _error = res.message);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    final bottomInset = MediaQuery.of(context).viewInsets.bottom;
+
+    return Container(
+      padding: EdgeInsets.fromLTRB(24, 24, 24, 24 + bottomInset),
+      decoration: BoxDecoration(
+        color: isDark ? AppTheme.darkSurfaceCard : Colors.white,
+        borderRadius: const BorderRadius.vertical(top: Radius.circular(28)),
+        border: Border.all(color: isDark ? AppTheme.darkBorderCard : AppTheme.lightBorderCard),
+      ),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Text(
+            'Verify Your Email',
+            style: AppTheme.displayFont(
+              fontSize: 18,
+              fontWeight: FontWeight.w800,
+              color: isDark ? AppTheme.darkTextPrimary : AppTheme.lightTextPrimary,
+            ),
+          ),
+          const SizedBox(height: 6),
+          Text(
+            'Enter the 6-digit code sent to ${widget.email}',
+            style: AppTheme.bodyFont(
+              fontSize: 13,
+              color: isDark ? AppTheme.darkTextSecondary : AppTheme.lightTextSecondary,
+            ),
+          ),
+          const SizedBox(height: 16),
+          if (_error != null) ...[
+            ValleyFormBanner(message: _error!, isError: true),
+            const SizedBox(height: 12),
+          ],
+          Container(
+            padding: const EdgeInsets.symmetric(horizontal: 14),
+            decoration: BoxDecoration(
+              color: isDark ? AppTheme.darkBgDevice : AppTheme.lightBgDevice,
+              borderRadius: BorderRadius.circular(14),
+            ),
+            child: TextField(
+              controller: _otpController,
+              keyboardType: TextInputType.number,
+              maxLength: 6,
+              autofocus: true,
+              style: AppTheme.displayFont(
+                fontSize: 20,
+                fontWeight: FontWeight.w800,
+                letterSpacing: 6,
+                color: isDark ? AppTheme.darkTextPrimary : AppTheme.lightTextPrimary,
+              ),
+              decoration: const InputDecoration(
+                hintText: '123456',
+                counterText: '',
+                prefixIcon: Icon(Icons.mark_email_read_outlined, color: AppTheme.primaryOrange, size: 20),
+                filled: false,
+                border: InputBorder.none,
+                contentPadding: EdgeInsets.symmetric(vertical: 14),
+              ),
+            ),
+          ),
+          const SizedBox(height: 12),
+          Row(
+            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+            children: [
+              Text(
+                _resendCountdown > 0 ? 'Resend in ${_resendCountdown}s' : "Didn't receive it?",
+                style: AppTheme.bodyFont(fontSize: 12, color: Colors.grey),
+              ),
+              TextButton(
+                onPressed: (_resendCountdown == 0 && !_submitting) ? _resend : null,
+                child: Text(
+                  'Resend Code',
+                  style: AppTheme.displayFont(
+                    fontSize: 12,
+                    fontWeight: FontWeight.w800,
+                    color: _resendCountdown == 0 ? AppTheme.primaryOrange : Colors.grey,
+                  ),
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 12),
+          ElevatedButton(
+            onPressed: _submitting ? null : _verify,
+            style: ElevatedButton.styleFrom(
+              backgroundColor: AppTheme.primaryOrange,
+              foregroundColor: Colors.white,
+              padding: const EdgeInsets.symmetric(vertical: 15),
+              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
+              elevation: 0,
+            ),
+            child: _submitting
+                ? const SizedBox(
+                    width: 20,
+                    height: 20,
+                    child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white),
+                  )
+                : Text('Verify Email', style: AppTheme.displayFont(fontSize: 14, fontWeight: FontWeight.w800)),
+          ),
+        ],
+      ),
+    );
   }
 }

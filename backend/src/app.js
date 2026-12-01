@@ -67,6 +67,8 @@ const otpLimiter = rateLimit({
   message: { success: false, message: 'Too many OTP requests, please try again after 5 minutes' },
 });
 app.use('/api/auth/send-otp', otpLimiter);
+app.use('/api/auth/send-email-verification', otpLimiter);
+app.use('/api/auth/forgot-password', otpLimiter);
 
 // The credential endpoints were unthrottled, so a password or OTP could be
 // guessed at full speed. Counted per IP; successful sign-ins are not held
@@ -84,6 +86,7 @@ app.use('/api/auth/customer-login', credentialLimiter);
 app.use('/api/auth/rider-login', credentialLimiter);
 app.use('/api/auth/admin-login', credentialLimiter);
 app.use('/api/auth/verify-otp', credentialLimiter);
+app.use('/api/auth/verify-email', credentialLimiter);
 app.use('/api/auth/reset-password', credentialLimiter);
 
 // The public website writes here, so it is throttled harder than a signed-in

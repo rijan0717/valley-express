@@ -8,6 +8,7 @@ const {
   revokeAllSessions,
 } = require('../utils/token');
 const { sendSMS } = require('../services/smsService');
+const { sendEmail, getOtpEmailTemplate } = require('../services/emailService');
 const { createNotification } = require('./notificationController');
 
 // In-memory OTP storage for rapid testing & local SMS gateway
@@ -111,6 +112,7 @@ const publicUser = (user) => ({
   name: user.name,
   role: user.role,
   ageConfirmed: user.ageConfirmed,
+  isEmailVerified: !!user.isEmailVerified,
   avatarUrl: user.avatarUrl,
   isOnline: user.isOnline,
   addresses: user.addresses,
@@ -310,22 +312,24 @@ const customerLogin = async (req, res) => {
 };
 
 // POST /api/auth/forgot-password
-// Sends a reset OTP to the registered mobile number. Responds the same way
-// whether or not the account exists, so the endpoint cannot be used to find
-// out which numbers are registered.
+// Sends a reset OTP to the registered mobile number or email address. Responds
+// the same way whether or not the account exists, preventing account enumeration.
 const forgotPassword = async (req, res) => {
   try {
-    const { phone } = req.body;
-    if (!phone || !isValidPhone(String(phone).trim())) {
+    const raw = req.body.identifier || req.body.phone || req.body.email;
+    if (!raw || !String(raw).trim()) {
       return res.status(400).json({
         success: false,
-        message: 'Enter a valid 10-digit Nepali mobile number',
-        errors: { phone: 'Enter a valid 10-digit Nepali mobile number' },
+        message: 'Enter your registered email address or mobile number',
+        errors: { identifier: 'Enter your registered email address or mobile number' },
       });
     }
 
-    const cleanPhone = String(phone).trim();
-    const user = await User.findOne({ phone: cleanPhone });
+    const clean = String(raw).trim().toLowerCase();
+    const isEmail = clean.includes('@');
+    const user = await User.findOne(
+      isEmail ? { email: clean } : { phone: clean }
+    );
 
     let devOtp;
     if (user) {
@@ -333,17 +337,40 @@ const forgotPassword = async (req, res) => {
         process.env.NODE_ENV === 'production'
           ? Math.floor(100000 + Math.random() * 900000).toString()
           : '123456';
-      otpStore.set(cleanPhone, { otp, expiresAt: Date.now() + 5 * 60 * 1000 });
-      await sendSMS(
-        cleanPhone,
-        `Your Valley Express password reset code is: ${otp}. Valid for 5 minutes.`
-      );
+      const expiresAt = new Date(Date.now() + 10 * 60 * 1000); // 10 minutes
+
+      user.passwordResetOtp = { code: otp, expiresAt };
+      await user.save();
+      otpStore.set(clean, { otp, expiresAt: expiresAt.getTime() });
+
+      if (isEmail && user.email) {
+        const html = getOtpEmailTemplate({
+          title: 'Reset Your Valley Express Password',
+          message: `Hi ${user.name || 'there'}, we received a request to reset your password. Use the verification code below to proceed with resetting your password.`,
+          otp,
+          validMinutes: 10,
+        });
+        await sendEmail({
+          to: user.email,
+          subject: `Valley Express Password Reset Code: ${otp}`,
+          html,
+          text: `Your Valley Express password reset code is: ${otp}. Valid for 10 minutes.`,
+          otp,
+        });
+      } else if (user.phone) {
+        await sendSMS(
+          user.phone,
+          `Your Valley Express password reset code is: ${otp}. Valid for 10 minutes.`
+        );
+      }
+
       if (process.env.NODE_ENV !== 'production') devOtp = otp;
     }
 
     res.json({
       success: true,
-      message: `If an account exists for ${cleanPhone}, a reset code has been sent.`,
+      message: `If an account exists for ${clean}, a reset code has been sent.`,
+      channel: isEmail ? 'email' : 'sms',
       devOtp,
     });
   } catch (error) {
@@ -354,10 +381,11 @@ const forgotPassword = async (req, res) => {
 // POST /api/auth/reset-password
 const resetPassword = async (req, res) => {
   try {
-    const { phone, otp, password } = req.body;
+    const raw = req.body.identifier || req.body.phone || req.body.email;
+    const { otp, password } = req.body;
 
     const errors = {};
-    if (!phone) errors.phone = 'Mobile number is required';
+    if (!raw) errors.identifier = 'Mobile number or email is required';
     if (!otp) errors.otp = 'Enter the 6-digit code';
     if (!password) errors.password = 'Enter a new password';
     else if (password.length < 8) errors.password = 'Password must be at least 8 characters';
@@ -370,11 +398,22 @@ const resetPassword = async (req, res) => {
       });
     }
 
-    const cleanPhone = String(phone).trim();
-    const stored = otpStore.get(cleanPhone);
+    const clean = String(raw).trim().toLowerCase();
+    const isEmail = clean.includes('@');
+    const user = await User.findOne(
+      isEmail ? { email: clean } : { phone: clean }
+    );
+
+    if (!user) {
+      return res.status(404).json({ success: false, message: 'No account found with those details' });
+    }
+
+    const cleanOtp = String(otp).trim();
+    const stored = otpStore.get(clean);
     const isValid =
-      (stored && stored.otp === otp && stored.expiresAt > Date.now()) ||
-      (process.env.NODE_ENV !== 'production' && otp === '123456');
+      (user.passwordResetOtp?.code === cleanOtp && user.passwordResetOtp?.expiresAt > new Date()) ||
+      (stored && stored.otp === cleanOtp && stored.expiresAt > Date.now()) ||
+      (process.env.NODE_ENV !== 'production' && cleanOtp === '123456');
 
     if (!isValid) {
       return res.status(400).json({
@@ -384,12 +423,8 @@ const resetPassword = async (req, res) => {
       });
     }
 
-    const user = await User.findOne({ phone: cleanPhone });
-    if (!user) {
-      return res.status(404).json({ success: false, message: 'No account found for that number' });
-    }
-
-    otpStore.delete(cleanPhone);
+    otpStore.delete(clean);
+    user.passwordResetOtp = undefined;
     user.password = await bcrypt.hash(password, 10);
     await user.save();
 
@@ -417,6 +452,107 @@ const resetPassword = async (req, res) => {
       token,
       refreshToken,
       user: publicUser(user),
+    });
+  } catch (error) {
+    res.status(500).json({ success: false, message: error.message });
+  }
+};
+
+// POST /api/auth/send-email-verification
+// Generates and emails a 6-digit OTP to verify user's email address
+const sendEmailVerification = async (req, res) => {
+  try {
+    const user = await User.findById(req.user._id);
+    if (!user) {
+      return res.status(404).json({ success: false, message: 'User not found' });
+    }
+    if (!user.email) {
+      return res.status(400).json({ success: false, message: 'Please add an email address to your account first' });
+    }
+    if (user.isEmailVerified) {
+      return res.json({ success: true, message: 'Your email address is already verified', isEmailVerified: true });
+    }
+
+    const otp = process.env.NODE_ENV === 'production'
+      ? Math.floor(100000 + Math.random() * 900000).toString()
+      : '123456';
+    const expiresAt = new Date(Date.now() + 15 * 60 * 1000); // 15 minutes
+
+    user.emailVerificationOtp = { code: otp, expiresAt };
+    await user.save();
+    otpStore.set(user.email.toLowerCase(), { otp, expiresAt: expiresAt.getTime() });
+
+    const html = getOtpEmailTemplate({
+      title: 'Verify Your Email Address',
+      message: `Hi ${user.name || 'there'}, welcome to Valley Express. Please use the verification code below to confirm your email address.`,
+      otp,
+      validMinutes: 15,
+    });
+
+    await sendEmail({
+      to: user.email,
+      subject: `Your Valley Express Verification Code: ${otp}`,
+      html,
+      text: `Your Valley Express email verification code is: ${otp}. Valid for 15 minutes.`,
+      otp,
+    });
+
+    res.json({
+      success: true,
+      message: `Verification code sent to ${user.email}`,
+      devOtp: process.env.NODE_ENV !== 'production' ? otp : undefined,
+    });
+  } catch (error) {
+    res.status(500).json({ success: false, message: error.message });
+  }
+};
+
+// POST /api/auth/verify-email
+// Validates email verification OTP and marks account as verified
+const verifyEmail = async (req, res) => {
+  try {
+    const { otp, email } = req.body;
+    if (!otp) {
+      return res.status(400).json({ success: false, message: 'Enter the 6-digit verification code' });
+    }
+
+    const targetUser = req.user
+      ? await User.findById(req.user._id)
+      : (email ? await User.findOne({ email: String(email).toLowerCase().trim() }) : null);
+
+    if (!targetUser) {
+      return res.status(404).json({ success: false, message: 'User account not found' });
+    }
+
+    const cleanOtp = String(otp).trim();
+    const stored = targetUser.email ? otpStore.get(targetUser.email.toLowerCase()) : null;
+    const isValid =
+      (targetUser.emailVerificationOtp?.code === cleanOtp && targetUser.emailVerificationOtp?.expiresAt > new Date()) ||
+      (stored && stored.otp === cleanOtp && stored.expiresAt > Date.now()) ||
+      (process.env.NODE_ENV !== 'production' && cleanOtp === '123456');
+
+    if (!isValid) {
+      return res.status(400).json({
+        success: false,
+        message: 'Invalid or expired verification code. Please request a new one.',
+      });
+    }
+
+    targetUser.isEmailVerified = true;
+    targetUser.emailVerificationOtp = undefined;
+    await targetUser.save();
+    if (targetUser.email) otpStore.delete(targetUser.email.toLowerCase());
+
+    createNotification(targetUser._id, {
+      title: 'Email Verified! ✅',
+      body: `Your email address (${targetUser.email}) has been successfully verified. Your account is now fully secured!`,
+      type: 'account',
+    }).catch(() => {});
+
+    res.json({
+      success: true,
+      message: 'Email address verified successfully!',
+      user: publicUser(targetUser),
     });
   } catch (error) {
     res.status(500).json({ success: false, message: error.message });
@@ -654,8 +790,26 @@ const updateProfile = async (req, res) => {
       return res.status(404).json({ success: false, message: 'User not found' });
     }
 
-    if (name !== undefined) user.name = name;
-    if (email !== undefined) user.email = email;
+    if (name !== undefined) user.name = String(name).trim();
+    if (email !== undefined) {
+      const cleanEmail = String(email).trim().toLowerCase();
+      if (cleanEmail) {
+        const duplicate = await User.findOne({ email: cleanEmail, _id: { $ne: user._id } });
+        if (duplicate) {
+          return res.status(409).json({
+            success: false,
+            message: 'That email address is already registered to another account.',
+            errors: { email: 'Email already in use' },
+          });
+        }
+      }
+      const nextEmail = cleanEmail || undefined;
+      if ((user.email || undefined) !== nextEmail) {
+        user.email = nextEmail;
+        user.isEmailVerified = false;
+        user.emailVerificationOtp = undefined;
+      }
+    }
     if (ageConfirmed !== undefined) user.ageConfirmed = ageConfirmed;
     if (avatarUrl !== undefined) user.avatarUrl = avatarUrl;
     if (fcmToken && !user.fcmTokens.includes(fcmToken)) {
@@ -670,7 +824,7 @@ const updateProfile = async (req, res) => {
     res.json({
       success: true,
       message: 'Profile updated successfully',
-      user,
+      user: publicUser(user),
     });
   } catch (error) {
     res.status(500).json({ success: false, message: error.message });
@@ -785,6 +939,8 @@ module.exports = {
   verifyOtp,
   refresh,
   logout,
+  sendEmailVerification,
+  verifyEmail,
   getMe,
   updateProfile,
   toggleRiderStatus,

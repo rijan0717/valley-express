@@ -12,6 +12,8 @@ const {
   verifyOtp,
   refresh,
   logout,
+  sendEmailVerification,
+  verifyEmail,
   getMe,
   updateProfile,
   toggleRiderStatus,
@@ -31,6 +33,8 @@ router.post('/verify-otp', verifyOtp);
 // logout revokes it. protect is optional on logout (allDevices needs a user).
 router.post('/refresh', refresh);
 router.post('/logout', logout);
+router.post('/send-email-verification', protect, sendEmailVerification);
+router.post('/verify-email', protect, verifyEmail);
 router.get('/me', protect, getMe);
 router.put('/profile', protect, updateProfile);
 router.put('/change-password', protect, changePassword);

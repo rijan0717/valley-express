@@ -537,6 +537,23 @@ class _ProfileScreenState extends State<ProfileScreen> {
                     iconColor: AppTheme.navyBrand,
                     title: 'Personal Details',
                     subtitle: 'Name, email and account information',
+                    trailing: (user?.email.isNotEmpty == true && user?.isEmailVerified != true)
+                        ? Container(
+                            padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                            decoration: BoxDecoration(
+                              color: AppTheme.primaryOrange.withOpacity(0.12),
+                              borderRadius: BorderRadius.circular(10),
+                            ),
+                            child: Text(
+                              'Verify email',
+                              style: AppTheme.displayFont(
+                                fontSize: 10,
+                                fontWeight: FontWeight.w700,
+                                color: AppTheme.primaryOrange,
+                              ),
+                            ),
+                          )
+                        : null,
                     onTap: () => Navigator.of(context).push(
                       MaterialPageRoute(builder: (_) => const EditProfileScreen()),
                     ),

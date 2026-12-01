@@ -5,6 +5,7 @@ class UserModel {
   final String email;
   final String role; // 'customer', 'rider', 'admin'
   final bool ageConfirmed;
+  final bool isEmailVerified;
   final bool isOnline;
   final String? vehicleNumber;
   final String? avatarUrl;
@@ -16,6 +17,7 @@ class UserModel {
     this.email = '',
     this.role = 'customer',
     this.ageConfirmed = false,
+    this.isEmailVerified = false,
     this.isOnline = false,
     this.vehicleNumber,
     this.avatarUrl,
@@ -29,6 +31,7 @@ class UserModel {
       email: json['email'] ?? '',
       role: json['role'] ?? 'customer',
       ageConfirmed: json['ageConfirmed'] ?? false,
+      isEmailVerified: json['isEmailVerified'] ?? false,
       isOnline: json['isOnline'] ?? false,
       vehicleNumber: json['vehicleNumber'],
       avatarUrl: json['avatarUrl'] ?? json['avatar'],
@@ -42,6 +45,7 @@ class UserModel {
     'email': email,
     'role': role,
     'ageConfirmed': ageConfirmed,
+    'isEmailVerified': isEmailVerified,
     'isOnline': isOnline,
     'vehicleNumber': vehicleNumber,
     'avatarUrl': avatarUrl,
@@ -54,6 +58,7 @@ class UserModel {
     String? email,
     String? role,
     bool? ageConfirmed,
+    bool? isEmailVerified,
     bool? isOnline,
     String? vehicleNumber,
     String? avatarUrl,
@@ -65,6 +70,7 @@ class UserModel {
       email: email ?? this.email,
       role: role ?? this.role,
       ageConfirmed: ageConfirmed ?? this.ageConfirmed,
+      isEmailVerified: isEmailVerified ?? this.isEmailVerified,
       isOnline: isOnline ?? this.isOnline,
       vehicleNumber: vehicleNumber ?? this.vehicleNumber,
       avatarUrl: avatarUrl ?? this.avatarUrl,
