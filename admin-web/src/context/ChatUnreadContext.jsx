@@ -29,10 +29,17 @@ export const ChatUnreadProvider = ({ children }) => {
   }, [isAuthenticated]);
 
   const markThreadRead = useCallback(
-    async (threadId) => {
+    async (threadId, channel) => {
       if (!threadId) return;
+      // Optimistically clear the unread count locally for instant UI update
+      setThreads((prev) => {
+        const next = { ...prev };
+        delete next[threadId];
+        if (channel) delete next[`${threadId}:${channel}`];
+        return next;
+      });
       try {
-        await api.post(`/chat/${threadId}/read`);
+        await api.post(`/chat/${threadId}/read`, { channel });
       } catch {
         // Ignore; refresh below keeps the badge honest either way
       }

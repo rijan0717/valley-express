@@ -218,6 +218,25 @@ const sendMessage = async (req, res) => {
 // GET /api/chat/threads (Admin)
 const getAdminChatThreads = async (req, res) => {
   try {
+    // Unread count aggregation for all threads
+    const unreadAgg = await Message.aggregate([
+      { $match: { isRead: false, senderRole: { $ne: 'admin' }, channel: { $in: ['support', 'fleet'] } } },
+      {
+        $group: {
+          _id: { thread: { $ifNull: ['$order', { $ifNull: ['$customer', '$rider'] }] }, channel: '$channel' },
+          count: { $sum: 1 },
+        },
+      },
+    ]);
+    const unreadMap = {};
+    for (const u of unreadAgg) {
+      if (u._id.thread) {
+        const tid = String(u._id.thread);
+        unreadMap[tid] = (unreadMap[tid] || 0) + u.count;
+        unreadMap[`${tid}:${u._id.channel}`] = u.count;
+      }
+    }
+
     // 1. Orders with active messages or in-flight status
     const orders = await Order.find({ status: { $nin: ['cancelled', 'rejected'] } })
       .populate('customer', 'name phone avatarUrl')
@@ -225,17 +244,22 @@ const getAdminChatThreads = async (req, res) => {
       .sort({ updatedAt: -1 })
       .limit(30);
 
-    const orderThreads = orders.map((o) => ({
-      _id: o._id,
-      orderNo: o.orderNo,
-      customer: o.customer,
-      rider: o.rider,
-      status: o.status,
-      deliveryAddress: o.deliveryAddress,
-      threadType: 'customer',
-      channel: 'support',
-      updatedAt: o.updatedAt,
-    }));
+    const orderThreads = orders.map((o) => {
+      const unreadCount = unreadMap[String(o._id)] || 0;
+      return {
+        _id: o._id,
+        orderNo: o.orderNo,
+        customer: o.customer,
+        rider: o.rider,
+        status: o.status,
+        deliveryAddress: o.deliveryAddress,
+        threadType: 'customer',
+        channel: 'support',
+        unreadCount,
+        hasUnread: unreadCount > 0,
+        updatedAt: o.updatedAt,
+      };
+    });
 
     // 2. Direct customer inquiries
     const generalMessages = await Message.find({ order: null, channel: 'support' })
@@ -249,6 +273,7 @@ const getAdminChatThreads = async (req, res) => {
     for (const msg of generalMessages) {
       if (msg.customer && !seenCustomers.has(msg.customer._id.toString())) {
         seenCustomers.add(msg.customer._id.toString());
+        const unreadCount = unreadMap[String(msg.customer._id)] || 0;
         customerGeneralThreads.push({
           _id: msg.customer._id,
           orderNo: 'SUPPORT-GENERAL',
@@ -259,6 +284,8 @@ const getAdminChatThreads = async (req, res) => {
           channel: 'support',
           isGeneralInquiry: true,
           lastMessage: msg.text,
+          unreadCount,
+          hasUnread: unreadCount > 0,
           updatedAt: msg.createdAt,
         });
       }
@@ -276,6 +303,7 @@ const getAdminChatThreads = async (req, res) => {
     for (const msg of fleetMessages) {
       if (msg.rider && !seenRiders.has(msg.rider._id.toString())) {
         seenRiders.add(msg.rider._id.toString());
+        const unreadCount = unreadMap[String(msg.rider._id)] || 0;
         riderThreads.push({
           _id: msg.rider._id,
           orderNo: `FLEET-${msg.rider.name.toUpperCase().replace(/\s+/g, '-')}`,
@@ -287,6 +315,8 @@ const getAdminChatThreads = async (req, res) => {
           channel: 'fleet',
           isFleetRider: true,
           lastMessage: msg.text,
+          unreadCount,
+          hasUnread: unreadCount > 0,
           updatedAt: msg.createdAt,
         });
       }
@@ -299,6 +329,7 @@ const getAdminChatThreads = async (req, res) => {
     for (const r of activeRiders) {
       if (!seenRiders.has(r._id.toString())) {
         seenRiders.add(r._id.toString());
+        const unreadCount = unreadMap[String(r._id)] || 0;
         riderThreads.push({
           _id: r._id,
           orderNo: `FLEET-${r.name.toUpperCase().replace(/\s+/g, '-')}`,
@@ -309,6 +340,8 @@ const getAdminChatThreads = async (req, res) => {
           threadType: 'rider',
           channel: 'fleet',
           isFleetRider: true,
+          unreadCount,
+          hasUnread: unreadCount > 0,
           updatedAt: r.updatedAt || new Date(),
         });
       }
@@ -372,7 +405,7 @@ const getUnreadCount = async (req, res) => {
       { $match: match },
       {
         $group: {
-          _id: { thread: { $ifNull: ['$order', '$customer'] }, channel: '$channel' },
+          _id: { thread: { $ifNull: ['$order', { $ifNull: ['$customer', '$rider'] }] }, channel: '$channel' },
           count: { $sum: 1 },
         },
       },
@@ -385,8 +418,10 @@ const getUnreadCount = async (req, res) => {
     let total = 0;
     for (const row of rows) {
       if (row._id.thread) {
-        const key = `${row._id.thread.toString()}:${row._id.channel}`;
+        const tid = row._id.thread.toString();
+        const key = `${tid}:${row._id.channel}`;
         threads[key] = row.count;
+        threads[tid] = (threads[tid] || 0) + row.count;
       }
       channels[row._id.channel] = (channels[row._id.channel] || 0) + row.count;
       total += row.count;

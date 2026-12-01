@@ -78,8 +78,9 @@ const Chat = ({ onReplaySplash }) => {
 
   useEffect(() => {
     if (selectedThread) {
+      const ch = selectedThread.channel || (selectedThread.threadType === 'rider' ? 'fleet' : 'support');
       fetchMessages(selectedThread);
-      markThreadRead(selectedThread._id);
+      markThreadRead(selectedThread._id, ch);
       if (socket) {
         socket.emit('join:order', selectedThread._id);
         if (selectedThread.channel === 'fleet' || selectedThread.threadType === 'rider') {
@@ -104,7 +105,8 @@ const Chat = ({ onReplaySplash }) => {
           });
           // The thread is on screen, so it counts as read immediately
           if (newMsg.senderRole !== 'admin') {
-            markThreadRead(threadId);
+            const ch = selectedThread.channel || (selectedThread.threadType === 'rider' ? 'fleet' : 'support');
+            markThreadRead(threadId, ch);
           }
         }
         fetchThreads();
@@ -155,6 +157,20 @@ const Chat = ({ onReplaySplash }) => {
 
   const customerThreads = threads.filter((t) => t.threadType !== 'rider');
   const riderThreads = threads.filter((t) => t.threadType === 'rider' || t.isFleetRider);
+
+  // Calculate unread counts per category for tabs
+  const customerUnreadCount = customerThreads.reduce((sum, t) => {
+    const key = `${t._id}:${t.channel || 'support'}`;
+    const count = unreadByThread[t._id] ?? unreadByThread[key] ?? t.unreadCount ?? 0;
+    return sum + (count > 0 ? count : 0);
+  }, 0);
+
+  const riderUnreadCount = riderThreads.reduce((sum, t) => {
+    const key = `${t._id}:${t.channel || 'fleet'}`;
+    const count = unreadByThread[t._id] ?? unreadByThread[key] ?? t.unreadCount ?? 0;
+    return sum + (count > 0 ? count : 0);
+  }, 0);
+
   const filteredThreads = filterType === 'customer'
     ? customerThreads
     : (filterType === 'rider' ? riderThreads : threads);
@@ -200,9 +216,25 @@ const Chat = ({ onReplaySplash }) => {
                     background: filterType === 'all' ? '#003893' : '#FFFFFF',
                     color: filterType === 'all' ? '#FFFFFF' : '#475569',
                     cursor: 'pointer',
+                    display: 'inline-flex',
+                    alignItems: 'center',
+                    justifyContent: 'center',
+                    gap: '4px'
                   }}
                 >
-                  All ({threads.length})
+                  {totalUnread > 0 && (
+                    <span
+                      style={{
+                        width: '6px',
+                        height: '6px',
+                        borderRadius: '50%',
+                        backgroundColor: filterType === 'all' ? '#FFFFFF' : '#FF6B1A',
+                        boxShadow: '0 0 6px rgba(255,107,26,0.8)',
+                        display: 'inline-block'
+                      }}
+                    />
+                  )}
+                  <span>All ({threads.length})</span>
                 </button>
                 <button
                   type="button"
@@ -226,6 +258,19 @@ const Chat = ({ onReplaySplash }) => {
                 >
                   <UserIcon size={12} color={filterType === 'customer' ? '#FFF' : '#FF6B1A'} />
                   <span>Users ({customerThreads.length})</span>
+                  {customerUnreadCount > 0 && (
+                    <span
+                      style={{
+                        width: '6px',
+                        height: '6px',
+                        borderRadius: '50%',
+                        backgroundColor: filterType === 'customer' ? '#FFFFFF' : '#FF6B1A',
+                        boxShadow: '0 0 6px rgba(255,107,26,0.9)',
+                        display: 'inline-block'
+                      }}
+                      title={`${customerUnreadCount} unread user messages`}
+                    />
+                  )}
                 </button>
                 <button
                   type="button"
@@ -249,6 +294,19 @@ const Chat = ({ onReplaySplash }) => {
                 >
                   <BikeIcon size={12} color={filterType === 'rider' ? '#FFF' : '#059669'} />
                   <span>Riders ({riderThreads.length})</span>
+                  {riderUnreadCount > 0 && (
+                    <span
+                      style={{
+                        width: '6px',
+                        height: '6px',
+                        borderRadius: '50%',
+                        backgroundColor: filterType === 'rider' ? '#FFFFFF' : '#059669',
+                        boxShadow: '0 0 6px rgba(5,150,105,0.9)',
+                        display: 'inline-block'
+                      }}
+                      title={`${riderUnreadCount} unread rider messages`}
+                    />
+                  )}
                 </button>
               </div>
 
@@ -259,18 +317,24 @@ const Chat = ({ onReplaySplash }) => {
                   </li>
                 ) : (
                   filteredThreads.map((thread) => {
-                    const hasUnread = (unreadByThread[thread._id] || 0) > 0;
+                    const threadKey = `${thread._id}:${thread.channel || (thread.threadType === 'rider' ? 'fleet' : 'support')}`;
+                    const unreadCount = unreadByThread[thread._id] ?? unreadByThread[threadKey] ?? thread.unreadCount ?? 0;
+                    const hasUnread = unreadCount > 0;
                     const isRider = thread.threadType === 'rider' || thread.isFleetRider;
                     return (
                       <li
                         key={thread._id}
                         onClick={() => setSelectedThread(thread)}
                         className={`thread-item ${selectedThread?._id === thread._id ? 'active' : ''}`}
-                        style={{ position: 'relative' }}
+                        style={{
+                          position: 'relative',
+                          borderLeft: hasUnread ? '3px solid #FF6B1A' : undefined,
+                          background: hasUnread && selectedThread?._id !== thread._id ? '#FFFBF8' : undefined,
+                        }}
                       >
                         <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '4px', gap: '6px' }}>
                           <span style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
-                            {/* Unread dot indicator */}
+                            {/* Unread dot indicator on thread */}
                             {hasUnread && (
                               <span
                                 style={{
@@ -278,10 +342,11 @@ const Chat = ({ onReplaySplash }) => {
                                   width: '8px',
                                   height: '8px',
                                   borderRadius: '50%',
-                                  backgroundColor: '#FF6B1A',
-                                  boxShadow: '0 0 6px rgba(255,107,26,0.6)',
+                                  backgroundColor: isRider ? '#059669' : '#FF6B1A',
+                                  boxShadow: `0 0 8px ${isRider ? 'rgba(5,150,105,0.8)' : 'rgba(255,107,26,0.8)'}`,
+                                  flexShrink: 0,
                                 }}
-                                title="New incoming message"
+                                title={`${unreadCount} unread message${unreadCount === 1 ? '' : 's'}`}
                               />
                             )}
                             <span style={{ fontWeight: 800, color: isRider ? '#059669' : '#003893' }}>
@@ -292,9 +357,9 @@ const Chat = ({ onReplaySplash }) => {
                             {hasUnread && (
                               <span
                                 className="unread-count"
-                                title={`${unreadByThread[thread._id]} unread message${unreadByThread[thread._id] === 1 ? '' : 's'}`}
+                                title={`${unreadCount} unread message${unreadCount === 1 ? '' : 's'}`}
                               >
-                                {unreadByThread[thread._id] > 99 ? '99+' : unreadByThread[thread._id]}
+                                {unreadCount > 99 ? '99+' : unreadCount}
                               </span>
                             )}
                             <span
@@ -305,13 +370,40 @@ const Chat = ({ onReplaySplash }) => {
                             </span>
                           </span>
                         </div>
-                        <div style={{ fontWeight: 600, fontSize: '12px', display: 'flex', alignItems: 'center', gap: '5px' }}>
-                          {isRider ? (
-                            <BikeIcon size={12} color="#059669" />
-                          ) : (
-                            <UserIcon size={12} color="#003893" />
+                        <div style={{ fontWeight: 600, fontSize: '12px', display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '5px' }}>
+                          <div style={{ display: 'flex', alignItems: 'center', gap: '5px' }}>
+                            {isRider ? (
+                              <BikeIcon size={12} color="#059669" />
+                            ) : (
+                              <UserIcon size={12} color="#003893" />
+                            )}
+                            <span>{thread.customer?.name || (isRider ? thread.rider?.name : 'Customer')}</span>
+                          </div>
+                          {hasUnread && (
+                            <span
+                              style={{
+                                display: 'inline-flex',
+                                alignItems: 'center',
+                                gap: '4px',
+                                fontSize: '10px',
+                                fontWeight: 700,
+                                color: isRider ? '#059669' : '#FF6B1A',
+                              }}
+                              title="Unread messages waiting"
+                            >
+                              <span
+                                style={{
+                                  width: '6px',
+                                  height: '6px',
+                                  borderRadius: '50%',
+                                  backgroundColor: isRider ? '#059669' : '#FF6B1A',
+                                  boxShadow: `0 0 6px ${isRider ? 'rgba(5,150,105,0.9)' : 'rgba(255,107,26,0.9)'}`,
+                                  display: 'inline-block',
+                                }}
+                              />
+                              <span>{unreadCount} new</span>
+                            </span>
                           )}
-                          <span>{thread.customer?.name || (isRider ? thread.rider?.name : 'Customer')}</span>
                         </div>
                         <div style={{ fontSize: '11px', color: '#64748B', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
                           {thread.deliveryAddress?.addressText || thread.address?.addressText || (isRider ? 'On Duty Fleet Rider' : '')}
@@ -357,24 +449,61 @@ const Chat = ({ onReplaySplash }) => {
                       messages.map((msg) => {
                         const isMe = msg.senderRole === 'admin' || msg.sender?._id === msg.recipient;
                         const isRiderMsg = msg.senderRole === 'rider';
+                        const isUnread = !isMe && !msg.isRead;
                         return (
                           <div
                             key={msg._id}
                             className={`chat-bubble ${isMe ? 'outbound' : 'inbound'}`}
+                            style={{
+                              borderLeft: isUnread ? '3px solid #FF6B1A' : undefined,
+                              backgroundColor: isUnread ? '#FFFBF8' : undefined,
+                            }}
                           >
-                            <div style={{ fontSize: '11px', fontWeight: 700, marginBottom: '2px', display: 'flex', alignItems: 'center', gap: '5px' }}>
-                              {isMe ? (
-                                'Operations Dispatch'
-                              ) : isRiderMsg ? (
-                                <>
-                                  <BikeIcon size={12} color="#059669" />
-                                  <span>{msg.sender?.name || 'Fleet Rider'}</span>
-                                </>
-                              ) : (
-                                <>
-                                  <UserIcon size={12} color="#003893" />
-                                  <span>{msg.sender?.name || 'Customer'}</span>
-                                </>
+                            <div style={{ fontSize: '11px', fontWeight: 700, marginBottom: '3px', display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '6px' }}>
+                              <div style={{ display: 'flex', alignItems: 'center', gap: '5px' }}>
+                                {isMe ? (
+                                  'Operations Dispatch'
+                                ) : isRiderMsg ? (
+                                  <>
+                                    <BikeIcon size={12} color="#059669" />
+                                    <span>{msg.sender?.name || 'Fleet Rider'}</span>
+                                  </>
+                                ) : (
+                                  <>
+                                    <UserIcon size={12} color="#003893" />
+                                    <span>{msg.sender?.name || 'Customer'}</span>
+                                  </>
+                                )}
+                              </div>
+                              {/* Dot indicator on unread incoming message */}
+                              {isUnread && (
+                                <span
+                                  style={{
+                                    display: 'inline-flex',
+                                    alignItems: 'center',
+                                    gap: '4px',
+                                    fontSize: '10px',
+                                    fontWeight: 700,
+                                    color: '#FF6B1A',
+                                    background: 'rgba(255, 107, 26, 0.12)',
+                                    padding: '2px 6px',
+                                    borderRadius: '10px',
+                                    lineHeight: 1,
+                                  }}
+                                  title="Unread message by admin"
+                                >
+                                  <span
+                                    style={{
+                                      width: '6px',
+                                      height: '6px',
+                                      borderRadius: '50%',
+                                      backgroundColor: '#FF6B1A',
+                                      boxShadow: '0 0 6px rgba(255,107,26,0.9)',
+                                      display: 'inline-block',
+                                    }}
+                                  />
+                                  <span>Unread</span>
+                                </span>
                               )}
                             </div>
                             <div>{msg.text}</div>

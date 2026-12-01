@@ -132,7 +132,22 @@ const Sidebar = ({ isOpen = false, onNavigate }) => {
               onClick={onNavigate}
             >
               <span style={{ display: 'flex', alignItems: 'center' }}>{item.icon}</span>
-              <span>{item.label}</span>
+              <span style={{ display: 'inline-flex', alignItems: 'center', gap: '6px' }}>
+                <span>{item.label}</span>
+                {item.badge > 0 && (
+                  <span
+                    style={{
+                      width: '6px',
+                      height: '6px',
+                      borderRadius: '50%',
+                      backgroundColor: '#FF6B1A',
+                      boxShadow: '0 0 6px rgba(255,107,26,0.9)',
+                      display: 'inline-block',
+                    }}
+                    title={`${item.badge} unread message(s)`}
+                  />
+                )}
+              </span>
               {item.badge > 0 && (
                 <span
                   className="unread-count"
